@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MotoCam Casco</string>
+    <string name="gallery_title">Mis Grabaciones</string>
+    <string name="empty_gallery">Todavía no hay videos en Movies/MotoCamCasco</string>
+    <string name="settings_title">Configuración</string>
+    <string name="permission_needed">Se necesitan permisos de cámara, micrófono y Bluetooth para grabar con el casco.</string>
+</resources>

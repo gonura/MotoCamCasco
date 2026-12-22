@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/surface_card"
+    android:paddingHorizontal="20dp"
+    android:paddingTop="14dp"
+    android:paddingBottom="28dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <View
+            android:layout_width="42dp"
+            android:layout_height="4dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_lens_pill" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/settings_title"
+            android:textColor="@color/text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <!-- SECTION: AUDIO & RNNOISE -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="AUDIO DEL CASCO Y SUPRESIÓN DE RUIDO"
+            android:textColor="@color/accent_cyan"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Modo de micrófono"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupAudioMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudioAutoSco"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Auto Casco BT" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudioHyperOs"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="SCO HyperOS" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudioTelegram"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="SCO Telegram" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudioPhone"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Mic Teléfono" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchRnnoise"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Supresión neuronal RNNoise (motor y viento)"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchHighPass"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Filtro pasa-altos 85 Hz (ruido grave de escape)"
+            android:textColor="@color/text_primary" />
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchHwNs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Filtro adicional del hardware Android"
+            android:textColor="@color/text_primary" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Ganancia de voz (con limitador)"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvGainLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="+3 dB"
+                android:textColor="@color/accent_cyan"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <com.google.android.material.slider.Slider
+            android:id="@+id/sliderGain"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:stepSize="1.0"
+            android:valueFrom="-6.0"
+            android:valueTo="18.0" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Calidad audio AAC (48 kHz)"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupAudioBitrate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudio96"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="96 kbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudio128"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="128 kbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipAudio192"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="192 kbps" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <!-- SECTION: VIDEO -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="22dp"
+            android:text="VIDEO Y CÁMARA"
+            android:textColor="@color/accent_cyan"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Resolución"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupResolution"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipRes720"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="720p HD" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipRes1080"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="1080p Full HD" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipRes4k"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="4K UHD" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Cuadros por segundo (FPS)"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupFps"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFps30"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="30 FPS" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipFps60"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="60 FPS" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Bitrate de video"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupVideoBitrate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipBr4"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="4 Mbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipBr8"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="8 Mbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipBr12"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="12 Mbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipBr16"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="16 Mbps" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipBr24"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="24 Mbps" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Códec y orientación"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupCodec"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipCodecH264"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="H.264" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipCodecH265"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="H.265 (HEVC)" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupOrientation"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipOrientPortrait"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Vertical" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipOrientLandscape"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Horizontal" />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipOrientAuto"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Automática" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchStabilization"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Estabilización de video (EIS / OIS)"
+            android:textColor="@color/text_primary" />
+
+        <!-- SECTION: PIP & SCREEN -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="MODO DUAL (PiP) Y PANTALLA"
+            android:textColor="@color/accent_cyan"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/chipGroupPipCorner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            app:selectionRequired="true"
+            app:singleSelection="true">
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipPipTR"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Arriba Der." />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipPipTL"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Arriba Izq." />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipPipBR"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Abajo Der." />
+
+            <com.google.android.material.chip.Chip
+                android:id="@+id/chipPipBL"
+                style="@style/MotoChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Abajo Izq." />
+        </com.google.android.material.chip.ChipGroup>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchKeepScreenOn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Mantener pantalla encendida con la app abierta"
+            android:textColor="@color/text_primary" />
+
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>
