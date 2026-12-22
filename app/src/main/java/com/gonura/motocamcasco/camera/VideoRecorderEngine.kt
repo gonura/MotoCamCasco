@@ -661,17 +661,26 @@ class VideoRecorderEngine(
         val trackIdx = if (isVideo) videoTrackIndex else audioTrackIndex
         if (trackIdx < 0) return
 
-        // Normaliza ambos tracks a una línea de tiempo base 0 para evitar desfases o duraciones erróneas
+        // Normaliza ambos tracks a una línea de tiempo base 0 y protege contra saltos anómalos de PTS
         val rawPts = info.presentationTimeUs.coerceAtLeast(0L)
         var ptsUs: Long
         if (isVideo) {
             if (firstVideoPtsUs < 0L) firstVideoPtsUs = rawPts
             ptsUs = (rawPts - firstVideoPtsUs).coerceAtLeast(0L)
+            if (lastVideoPtsUs >= 0L && ptsUs - lastVideoPtsUs > 5_000_000L) {
+                val frameStepUs = (1_000_000L / targetFps.coerceAtLeast(15))
+                firstVideoPtsUs = rawPts - (lastVideoPtsUs + frameStepUs)
+                ptsUs = lastVideoPtsUs + frameStepUs
+            }
             if (ptsUs <= lastVideoPtsUs) ptsUs = lastVideoPtsUs + 1L
             lastVideoPtsUs = ptsUs
         } else {
             if (firstAudioPtsUs < 0L) firstAudioPtsUs = rawPts
             ptsUs = (rawPts - firstAudioPtsUs).coerceAtLeast(0L)
+            if (lastAudioPtsUs >= 0L && ptsUs - lastAudioPtsUs > 5_000_000L) {
+                firstAudioPtsUs = rawPts - (lastAudioPtsUs + 20_000L)
+                ptsUs = lastAudioPtsUs + 20_000L
+            }
             if (ptsUs <= lastAudioPtsUs) ptsUs = lastAudioPtsUs + 1L
             lastAudioPtsUs = ptsUs
         }

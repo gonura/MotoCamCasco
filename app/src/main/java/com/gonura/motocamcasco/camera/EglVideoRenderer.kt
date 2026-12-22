@@ -421,7 +421,7 @@ class EglVideoRenderer {
             } else {
                 (config.sensorOrientation - targetRotationDeg + 360) % 360
             }
-            shaderDeg = (-cwRotation + 360) % 360
+            shaderDeg = cwRotation
             val swapped = cwRotation == 90 || cwRotation == 270
             rotSrcW = if (swapped) config.bufferHeight.toFloat() else config.bufferWidth.toFloat()
             rotSrcH = if (swapped) config.bufferWidth.toFloat() else config.bufferHeight.toFloat()

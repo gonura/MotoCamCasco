@@ -12,8 +12,10 @@ android {
         applicationId = "com.gonura.motocamcasco"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
+
+        base.archivesName.set("MotoCamCasco-v$versionName")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")

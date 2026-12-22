@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 2160 -> "4K"
                 else -> "1080p"
             }
-            binding.tvSpecOrTimer.text = "$resShort · ${state.settings.fps}fps"
+            binding.tvSpecOrTimer.text = "$resShort · ${state.settings.fps} · v${com.gonura.motocamcasco.BuildConfig.VERSION_NAME}"
         }
 
         // Botón rápido Casco BT
