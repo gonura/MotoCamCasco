@@ -88,8 +88,11 @@ class VideoRecorderEngine(
     private var audioTrackIndex = -1
     private var muxerStarted = false
     private var expectAudioTrack = true
+    private var firstVideoPtsUs = -1L
+    private var firstAudioPtsUs = -1L
     private var lastVideoPtsUs = -1L
     private var lastAudioPtsUs = -1L
+    private var recordingStartClockMs = 0L
 
     private data class QueuedPacket(
         val isVideo: Boolean,
@@ -157,16 +160,29 @@ class VideoRecorderEngine(
 
         val handler = cameraHandler ?: return
         if (pSurf != null) {
-            openSingleCamera(primaryLens.cameraId, isPrimary = true, surface = pSurf, handler = handler)
+            openSingleCamera(
+                cameraId = primaryLens.cameraId,
+                physicalCameraId = primaryLens.physicalCameraId,
+                isPrimary = true,
+                surface = pSurf,
+                handler = handler
+            )
         }
         if (secondaryLens != null && sSurf != null) {
-            openSingleCamera(secondaryLens.cameraId, isPrimary = false, surface = sSurf, handler = handler)
+            openSingleCamera(
+                cameraId = secondaryLens.cameraId,
+                physicalCameraId = secondaryLens.physicalCameraId,
+                isPrimary = false,
+                surface = sSurf,
+                handler = handler
+            )
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun openSingleCamera(
         cameraId: String,
+        physicalCameraId: String?,
         isPrimary: Boolean,
         surface: Surface,
         handler: Handler
@@ -181,7 +197,7 @@ class VideoRecorderEngine(
                         } else {
                             secondaryCamera = camera
                         }
-                        createCaptureSession(camera, surface, isPrimary, handler)
+                        createCaptureSession(camera, physicalCameraId, surface, isPrimary, handler)
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
@@ -209,6 +225,7 @@ class VideoRecorderEngine(
 
     private fun createCaptureSession(
         camera: CameraDevice,
+        physicalCameraId: String?,
         surface: Surface,
         isPrimary: Boolean,
         handler: Handler
@@ -257,9 +274,17 @@ class VideoRecorderEngine(
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val outputConfig = OutputConfiguration(surface).apply {
+                    if (!physicalCameraId.isNullOrBlank()) {
+                        try {
+                            setPhysicalCameraId(physicalCameraId)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
                 val config = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
-                    listOf(OutputConfiguration(surface)),
+                    listOf(outputConfig),
                     sessionExecutor,
                     stateCallback
                 )
@@ -350,8 +375,11 @@ class VideoRecorderEngine(
                 videoTrackIndex = -1
                 audioTrackIndex = -1
                 muxerStarted = false
+                firstVideoPtsUs = -1L
+                firstAudioPtsUs = -1L
                 lastVideoPtsUs = -1L
                 lastAudioPtsUs = -1L
+                recordingStartClockMs = android.os.SystemClock.elapsedRealtime()
                 preStartQueue.clear()
             }
 
@@ -368,7 +396,6 @@ class VideoRecorderEngine(
 
             expectAudioTrack = audioPipeline.startEncoding(
                 audioBitrateKbps = settings.audioBitrateKbps,
-                startTimeNs = startTimeNs,
                 sink = audioSink
             )
 
@@ -450,7 +477,9 @@ class VideoRecorderEngine(
 
             val uri = outputUri
             if (hadContent) {
-                finalizeMediaStoreEntry(uri)
+                val durationMs = (android.os.SystemClock.elapsedRealtime() - recordingStartClockMs)
+                    .coerceAtLeast(1000L)
+                finalizeMediaStoreEntry(uri, durationMs)
                 savedResult = SavedVideoResult(
                     uri = uri,
                     displayPath = outputDisplayPath,
@@ -632,11 +661,17 @@ class VideoRecorderEngine(
         val trackIdx = if (isVideo) videoTrackIndex else audioTrackIndex
         if (trackIdx < 0) return
 
-        var ptsUs = info.presentationTimeUs
+        // Normaliza ambos tracks a una línea de tiempo base 0 para evitar desfases o duraciones erróneas
+        val rawPts = info.presentationTimeUs.coerceAtLeast(0L)
+        var ptsUs: Long
         if (isVideo) {
+            if (firstVideoPtsUs < 0L) firstVideoPtsUs = rawPts
+            ptsUs = (rawPts - firstVideoPtsUs).coerceAtLeast(0L)
             if (ptsUs <= lastVideoPtsUs) ptsUs = lastVideoPtsUs + 1L
             lastVideoPtsUs = ptsUs
         } else {
+            if (firstAudioPtsUs < 0L) firstAudioPtsUs = rawPts
+            ptsUs = (rawPts - firstAudioPtsUs).coerceAtLeast(0L)
             if (ptsUs <= lastAudioPtsUs) ptsUs = lastAudioPtsUs + 1L
             lastAudioPtsUs = ptsUs
         }
@@ -684,11 +719,12 @@ class VideoRecorderEngine(
         }
     }
 
-    private fun finalizeMediaStoreEntry(uri: Uri?) {
+    private fun finalizeMediaStoreEntry(uri: Uri?, durationMs: Long) {
         if (uri == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         try {
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.IS_PENDING, 0)
+                put(MediaStore.Video.Media.DURATION, durationMs)
             }
             context.contentResolver.update(uri, values, null, null)
         } catch (_: Exception) {

@@ -62,7 +62,7 @@ class AudioPipeline {
     private var aacCodec: MediaCodec? = null
     private var encodedSink: EncodedAudioSink? = null
     private var meterListener: MeterListener? = null
-    private var recordingStartTimeUs: Long = 0L
+    private var ghostVoiceTrack: android.media.AudioTrack? = null
     private var encodedSamplesCount: Long = 0L
 
     fun setMeterListener(listener: MeterListener?) {
@@ -141,6 +141,12 @@ class AudioPipeline {
             return false
         }
 
+        if (routingMode == AudioRoutingMode.FORCE_SCO_HYPEROS ||
+            (routingMode == AudioRoutingMode.AUTO_SCO && preferredDevice != null)
+        ) {
+            ghostVoiceTrack = createGhostVoiceTrack()
+        }
+
         running.set(true)
         captureThread = Thread({ runCaptureLoop(record, dsp) }, "MotoCamAudioCapture").apply {
             start()
@@ -148,7 +154,7 @@ class AudioPipeline {
         return true
     }
 
-    fun startEncoding(audioBitrateKbps: Int, startTimeNs: Long, sink: EncodedAudioSink): Boolean {
+    fun startEncoding(audioBitrateKbps: Int, sink: EncodedAudioSink): Boolean {
         synchronized(codecLock) {
             stopEncodingLocked()
             return try {
@@ -168,7 +174,6 @@ class AudioPipeline {
 
                 aacCodec = codec
                 encodedSink = sink
-                recordingStartTimeUs = startTimeNs / 1000L
                 encodedSamplesCount = 0L
                 nativeDsp?.reset()
                 encodingActive.set(true)
@@ -208,7 +213,7 @@ class AudioPipeline {
             try {
                 val inIdx = codec.dequeueInputBuffer(50_000L)
                 if (inIdx >= 0) {
-                    val ptsUs = recordingStartTimeUs + (encodedSamplesCount * 1_000_000L / SAMPLE_RATE)
+                    val ptsUs = (encodedSamplesCount * 1_000_000L) / SAMPLE_RATE
                     codec.queueInputBuffer(
                         inIdx,
                         0,
@@ -238,6 +243,7 @@ class AudioPipeline {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
 
         val pcmShorts = ShortArray(CHUNK_SAMPLES)
+        val silenceShorts = ShortArray(CHUNK_SAMPLES)
         val pcmBytes = ByteArray(CHUNK_BYTES)
         val byteBuf = ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
         var lastMeterMs = 0L
@@ -247,6 +253,13 @@ class AudioPipeline {
             if (readSamples <= 0) {
                 if (readSamples < 0) break
                 continue
+            }
+
+            ghostVoiceTrack?.let { track ->
+                try {
+                    track.write(silenceShorts, 0, readSamples, android.media.AudioTrack.WRITE_NON_BLOCKING)
+                } catch (_: Exception) {
+                }
             }
 
             val useRnnoise = rnnoiseEnabled && dsp != null
@@ -312,7 +325,7 @@ class AudioPipeline {
                     if (inputBuffer != null) {
                         inputBuffer.clear()
                         inputBuffer.put(bytes, 0, length)
-                        val ptsUs = recordingStartTimeUs + (encodedSamplesCount * 1_000_000L / SAMPLE_RATE)
+                        val ptsUs = (encodedSamplesCount * 1_000_000L) / SAMPLE_RATE
                         codec.queueInputBuffer(inputIndex, 0, length, ptsUs, 0)
                         encodedSamplesCount += sampleCount
                     }
@@ -399,10 +412,49 @@ class AudioPipeline {
         audioRecord = null
 
         try {
+            ghostVoiceTrack?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            ghostVoiceTrack?.release()
+        } catch (_: Exception) {
+        }
+        ghostVoiceTrack = null
+
+        try {
             nativeDsp?.close()
         } catch (_: Exception) {
         }
         nativeDsp = null
+    }
+
+    private fun createGhostVoiceTrack(): android.media.AudioTrack? {
+        return try {
+            val minOut = android.media.AudioTrack.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(CHUNK_BYTES * 2)
+            android.media.AudioTrack.Builder()
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minOut * 2)
+                .setTransferMode(android.media.AudioTrack.MODE_STREAM)
+                .build().apply { play() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun computeDb(samples: ShortArray, count: Int): Float {

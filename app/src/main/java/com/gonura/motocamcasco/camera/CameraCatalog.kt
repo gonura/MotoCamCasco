@@ -14,6 +14,7 @@ import kotlin.math.atan
 data class CameraLensOption(
     val id: String,
     val cameraId: String,
+    val physicalCameraId: String? = null,
     val label: String,
     val shortLabel: String,
     val isFront: Boolean,
@@ -40,92 +41,46 @@ class CameraCatalog(context: Context) {
 
     fun discoverLenses(): List<CameraLensOption> {
         val result = mutableListOf<CameraLensOption>()
-        val cameraIds = try {
-            cameraManager.cameraIdList
+        val listedIds = try {
+            cameraManager.cameraIdList.toList()
         } catch (_: Exception) {
-            emptyArray()
+            emptyList()
+        }
+
+        // Además de los IDs públicos, sondea IDs auxiliares habituales (ej. ultra-wide en Xiaomi/Redmi)
+        val probeIds = linkedSetOf<String>().apply {
+            addAll(listedIds)
+            addAll(listOf("2", "3", "4", "20", "21", "22"))
         }
 
         val rawBackLenses = mutableListOf<CameraLensOption>()
         val rawFrontLenses = mutableListOf<CameraLensOption>()
 
-        for (camId in cameraIds) {
+        for (camId in probeIds) {
             val chars = try {
                 cameraManager.getCameraCharacteristics(camId)
             } catch (_: Exception) {
                 continue
             }
 
-            val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: continue
-            if (!caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
-                continue
+            inspectCameraOption(camId, physicalId = null, chars = chars)?.let { opt ->
+                if (opt.isFront) rawFrontLenses.add(opt) else rawBackLenses.add(opt)
             }
 
-            val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
-            if (facing != CameraCharacteristics.LENS_FACING_BACK &&
-                facing != CameraCharacteristics.LENS_FACING_FRONT
-            ) {
-                continue
-            }
-
-            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: continue
-            val outputSizes = map.getOutputSizes(SurfaceTexture::class.java) ?: continue
-            val maxSize = outputSizes.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: continue
-
-            // Descarta sensores auxiliares de baja resolución (macro 2MP, profundidad)
-            if (maxSize.width < 1280 || maxSize.height < 720) {
-                continue
-            }
-
-            val supportedRes = VideoResolution.entries.filter { res ->
-                outputSizes.any { it.width >= res.width && it.height >= res.height }
-            }.ifEmpty { listOf(VideoResolution.HD_720P) }
-
-            val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?: emptyArray()
-            val supports60 = fpsRanges.any { it.upper >= 60 }
-
-            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-
-            val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-            val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            val supportsStab = (videoStabModes?.any { it != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF } == true) ||
-                (oisModes?.any { it != CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF } == true)
-
-            val zoomRange = getZoomRatioRange(chars)
-            val fov = computeHorizontalFov(chars)
-
-            val isFront = facing == CameraCharacteristics.LENS_FACING_FRONT
-            val (label, shortLabel) = when {
-                isFront -> "Cámara Frontal" to "Frontal"
-                fov >= 86f -> "Ultra Gran Angular" to "0.6x"
-                fov < 48f -> "Teleobjetivo" to "2x"
-                else -> "Trasera Principal" to "1x"
-            }
-
-            val option = CameraLensOption(
-                id = camId,
-                cameraId = camId,
-                label = label,
-                shortLabel = shortLabel,
-                isFront = isFront,
-                sensorOrientation = sensorOrientation,
-                fovDegrees = fov,
-                defaultZoomRatio = 1.0f.coerceIn(zoomRange.lower, zoomRange.upper),
-                minZoomRatio = zoomRange.lower,
-                maxZoomRatio = zoomRange.upper,
-                hasFlash = hasFlash,
-                supportsStabilization = supportsStab,
-                supportedResolutions = supportedRes,
-                supports60Fps = supports60,
-                maxSize = maxSize
-            )
-
-            if (isFront) {
-                rawFrontLenses.add(option)
-            } else {
-                rawBackLenses.add(option)
+            // Revisa subcámaras físicas dentro de cámaras lógicas multi-lente (API 28+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val physIds = try { chars.physicalCameraIds } catch (_: Exception) { emptySet() }
+                for (physId in physIds) {
+                    if (physId == camId) continue
+                    val pChars = try {
+                        cameraManager.getCameraCharacteristics(physId)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    inspectCameraOption(camId, physicalId = physId, chars = pChars)?.let { opt ->
+                        if (!opt.isFront) rawBackLenses.add(opt)
+                    }
+                }
             }
         }
 
@@ -145,7 +100,7 @@ class CameraCatalog(context: Context) {
 
         if (bestUltraWide != null) {
             result.add(bestUltraWide)
-        } else if (bestMain != null && bestMain.minZoomRatio <= 0.8f) {
+        } else if (bestMain != null && bestMain.minZoomRatio <= 0.90f) {
             // Lente ultra-wide expuesto mediante cámara lógica multi-lente (zoom < 1.0x)
             val zoomText = String.format("%.1fx", bestMain.minZoomRatio).replace(",", ".")
             result.add(
@@ -233,6 +188,80 @@ class CameraCatalog(context: Context) {
         }
         val maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
         return Range(1.0f, maxDigital.coerceAtLeast(1.0f))
+    }
+
+    private fun inspectCameraOption(
+        openCameraId: String,
+        physicalId: String?,
+        chars: CameraCharacteristics
+    ): CameraLensOption? {
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return null
+        if (!caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+            return null
+        }
+
+        val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return null
+        if (facing != CameraCharacteristics.LENS_FACING_BACK &&
+            facing != CameraCharacteristics.LENS_FACING_FRONT
+        ) {
+            return null
+        }
+
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+        val outputSizes = map.getOutputSizes(SurfaceTexture::class.java) ?: return null
+        val maxSize = outputSizes.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: return null
+
+        // Descarta sensores auxiliares de baja resolución (macro 2MP, profundidad)
+        if (maxSize.width < 1280 || maxSize.height < 720) {
+            return null
+        }
+
+        val supportedRes = VideoResolution.entries.filter { res ->
+            outputSizes.any { it.width >= res.width && it.height >= res.height }
+        }.ifEmpty { listOf(VideoResolution.HD_720P) }
+
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?: emptyArray()
+        val supports60 = fpsRanges.any { it.upper >= 60 }
+
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+
+        val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        val supportsStab = (videoStabModes?.any { it != CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF } == true) ||
+            (oisModes?.any { it != CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF } == true)
+
+        val zoomRange = getZoomRatioRange(chars)
+        val fov = computeHorizontalFov(chars)
+
+        val isFront = facing == CameraCharacteristics.LENS_FACING_FRONT
+        val (label, shortLabel) = when {
+            isFront -> "Cámara Frontal" to "Frontal"
+            fov >= 84f -> "Ultra Gran Angular" to "0.6x"
+            fov < 48f -> "Teleobjetivo" to "2x"
+            else -> "Trasera Principal" to "1x"
+        }
+
+        val uniqueId = if (physicalId != null) "${openCameraId}_phys_$physicalId" else openCameraId
+        return CameraLensOption(
+            id = uniqueId,
+            cameraId = openCameraId,
+            physicalCameraId = physicalId,
+            label = label,
+            shortLabel = shortLabel,
+            isFront = isFront,
+            sensorOrientation = sensorOrientation,
+            fovDegrees = fov,
+            defaultZoomRatio = 1.0f.coerceIn(zoomRange.lower, zoomRange.upper),
+            minZoomRatio = zoomRange.lower,
+            maxZoomRatio = zoomRange.upper,
+            hasFlash = hasFlash,
+            supportsStabilization = supportsStab,
+            supportedResolutions = supportedRes,
+            supports60Fps = supports60,
+            maxSize = maxSize
+        )
     }
 
     private fun computeHorizontalFov(chars: CameraCharacteristics): Float {

@@ -399,15 +399,33 @@ class EglVideoRenderer {
         isPip: Boolean,
         pipBoxAspect: Float
     ) {
-        val cwRotation = if (config.isFront) {
-            (config.sensorOrientation + targetRotationDeg) % 360
-        } else {
-            (config.sensorOrientation - targetRotationDeg + 360) % 360
-        }
+        // Camera2 suele incluir SENSOR_ORIENTATION en stMatrix (intercambia ejes X/Y cuando es 90/270)
+        val matrixSwapsAxes = kotlin.math.abs(stMatrix[0]) < 0.5f && kotlin.math.abs(stMatrix[1]) > 0.5f
+        val det = stMatrix[0] * stMatrix[5] - stMatrix[1] * stMatrix[4]
 
-        val swapped = cwRotation == 90 || cwRotation == 270
-        val rotSrcW = if (swapped) config.bufferHeight.toFloat() else config.bufferWidth.toFloat()
-        val rotSrcH = if (swapped) config.bufferWidth.toFloat() else config.bufferHeight.toFloat()
+        val shaderDeg: Int
+        val rotSrcW: Float
+        val rotSrcH: Float
+
+        if (matrixSwapsAxes) {
+            // stMatrix ya entregó la imagen en orientación natural vertical del teléfono
+            val natW = minOf(config.bufferWidth, config.bufferHeight).toFloat()
+            val natH = maxOf(config.bufferWidth, config.bufferHeight).toFloat()
+            shaderDeg = (-targetRotationDeg + 360) % 360
+            val targetSwapped = targetRotationDeg == 90 || targetRotationDeg == 270
+            rotSrcW = if (targetSwapped) natH else natW
+            rotSrcH = if (targetSwapped) natW else natH
+        } else {
+            val cwRotation = if (config.isFront) {
+                (config.sensorOrientation + targetRotationDeg) % 360
+            } else {
+                (config.sensorOrientation - targetRotationDeg + 360) % 360
+            }
+            shaderDeg = (-cwRotation + 360) % 360
+            val swapped = cwRotation == 90 || cwRotation == 270
+            rotSrcW = if (swapped) config.bufferHeight.toFloat() else config.bufferWidth.toFloat()
+            rotSrcH = if (swapped) config.bufferWidth.toFloat() else config.bufferHeight.toFloat()
+        }
 
         val srcAspect = rotSrcW / rotSrcH.coerceAtLeast(1f)
         val dstAspect = dstWidth.toFloat() / dstHeight.toFloat().coerceAtLeast(1f)
@@ -422,9 +440,12 @@ class EglVideoRenderer {
             cropY = srcAspect / dstAspect
         }
 
-        val rad = Math.toRadians(cwRotation.toDouble())
+        val rad = Math.toRadians(shaderDeg.toDouble())
         val sinR = sin(rad).toFloat()
         val cosR = cos(rad).toFloat()
+
+        // Si es frontal y el HAL no aplicó espejo horizontal en stMatrix (det < 0), espeja aquí
+        val mirrorX = if (config.isFront && det < 0f) -1f else 1f
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
@@ -432,7 +453,7 @@ class EglVideoRenderer {
         GLES20.glUniformMatrix4fv(uStMatrixLoc, 1, false, stMatrix, 0)
         GLES20.glUniform2f(uCropScaleLoc, cropX, cropY)
         GLES20.glUniform2f(uRotSinCosLoc, sinR, cosR)
-        GLES20.glUniform1f(uMirrorLoc, if (config.isFront) -1f else 1f)
+        GLES20.glUniform1f(uMirrorLoc, mirrorX)
         GLES20.glUniform1i(uIsPipLoc, if (isPip) 1 else 0)
         GLES20.glUniform1f(uPipAspectLoc, pipBoxAspect)
 
