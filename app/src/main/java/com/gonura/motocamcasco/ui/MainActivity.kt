@@ -104,6 +104,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         bindClickListeners()
         checkPermissionsOrRequest()
+        com.gonura.motocamcasco.sync.AutoSyncWorker.schedulePeriodic(this)
     }
 
     override fun onStart() {

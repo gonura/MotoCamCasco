@@ -458,6 +458,7 @@ class RecordingService : LifecycleService() {
         }
 
         if (result != null) {
+            com.gonura.motocamcasco.sync.AutoSyncWorker.enqueueAfterRecording(this)
             _events.tryEmit("Video guardado: ${result.fileName}")
         }
     }

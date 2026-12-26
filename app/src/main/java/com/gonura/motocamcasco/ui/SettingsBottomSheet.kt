@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
 import com.gonura.motocamcasco.R
 import com.gonura.motocamcasco.data.AudioRoutingMode
 import com.gonura.motocamcasco.data.OrientationMode
@@ -12,7 +14,12 @@ import com.gonura.motocamcasco.data.RecorderSettings
 import com.gonura.motocamcasco.data.VideoCodec
 import com.gonura.motocamcasco.data.VideoResolution
 import com.gonura.motocamcasco.databinding.BottomSheetSettingsBinding
+import com.gonura.motocamcasco.sync.AutoSyncWorker
+import com.gonura.motocamcasco.sync.CloudSyncConfig
+import com.gonura.motocamcasco.sync.CloudSyncManager
+import com.gonura.motocamcasco.sync.CloudSyncPreferences
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class SettingsBottomSheet : BottomSheetDialogFragment() {
@@ -53,6 +60,73 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         super.onViewCreated(view, savedInstanceState)
         bindInitialState()
         bindListeners()
+        bindCloudSyncSection()
+    }
+
+    private fun bindCloudSyncSection() {
+        val ctx = requireContext()
+        val syncPrefs = CloudSyncPreferences(ctx)
+        val cfg = syncPrefs.loadConfig()
+
+        binding.etVideoSyncPrimary.setText(cfg.primaryUrl)
+        binding.etVideoSyncFallback.setText(cfg.fallbackUrl)
+        binding.etVideoSyncKey.setText(cfg.apiKey)
+        binding.switchVideoAutoSync.isChecked = cfg.autoSyncOnWifi
+        binding.switchVideoWifiOnly.isChecked = cfg.wifiOnly
+        binding.switchVideoDeleteAfterSync.isChecked = cfg.deleteAfterSync
+        binding.tvVideoSyncSheetStatus.text = syncPrefs.getLastSyncSummary()
+
+        fun saveSync(): CloudSyncConfig {
+            val updated = CloudSyncConfig(
+                primaryUrl = binding.etVideoSyncPrimary.text?.toString().orEmpty(),
+                fallbackUrl = binding.etVideoSyncFallback.text?.toString().orEmpty(),
+                apiKey = binding.etVideoSyncKey.text?.toString().orEmpty(),
+                autoSyncOnWifi = binding.switchVideoAutoSync.isChecked,
+                wifiOnly = binding.switchVideoWifiOnly.isChecked,
+                deleteAfterSync = binding.switchVideoDeleteAfterSync.isChecked
+            )
+            syncPrefs.saveConfig(updated)
+            AutoSyncWorker.schedulePeriodic(ctx)
+            return syncPrefs.loadConfig()
+        }
+
+        binding.switchVideoAutoSync.setOnCheckedChangeListener { _, _ -> saveSync() }
+        binding.switchVideoWifiOnly.setOnCheckedChangeListener { _, _ -> saveSync() }
+        binding.switchVideoDeleteAfterSync.setOnCheckedChangeListener { _, _ -> saveSync() }
+
+        binding.btnVideoSyncTest.setOnClickListener {
+            val saved = saveSync()
+            if (!saved.hasServerConfigured) {
+                Toast.makeText(ctx, "Ingresa la IP o URL de tu servidor", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.tvVideoSyncSheetStatus.text = "Probando conexión..."
+            viewLifecycleOwner.lifecycleScope.launch {
+                val target = saved.primaryUrl.ifBlank { saved.fallbackUrl }
+                val res = CloudSyncManager.pingServer(target, saved.apiKey)
+                val msg = if (res.ok) {
+                    "Conectado a ${res.hostName} (${res.latencyMs} ms · ${res.freeSpaceText})"
+                } else {
+                    "Sin conexión a $target: ${res.error}"
+                }
+                _binding?.tvVideoSyncSheetStatus?.text = msg
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        binding.btnVideoSyncNowSheet.setOnClickListener {
+            val saved = saveSync()
+            if (!saved.hasServerConfigured) {
+                Toast.makeText(ctx, "Ingresa primero la URL del servidor", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.tvVideoSyncSheetStatus.text = "Sincronizando videos..."
+            viewLifecycleOwner.lifecycleScope.launch {
+                val res = CloudSyncManager.syncVideoLibrary(ctx, forceManual = true)
+                _binding?.tvVideoSyncSheetStatus?.text = res.message
+                Toast.makeText(ctx, res.message, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun bindInitialState() {

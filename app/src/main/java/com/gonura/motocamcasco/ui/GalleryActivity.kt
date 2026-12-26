@@ -15,12 +15,16 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.gonura.motocamcasco.databinding.ActivityGalleryBinding
 import com.gonura.motocamcasco.databinding.ItemVideoBinding
 import com.gonura.motocamcasco.service.RecordingService
+import com.gonura.motocamcasco.sync.CloudSyncManager
+import com.gonura.motocamcasco.sync.CloudSyncPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,6 +44,7 @@ data class RecordedVideoItem(
 class GalleryActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityGalleryBinding
+    private lateinit var syncPrefs: CloudSyncPreferences
     private val items = mutableListOf<RecordedVideoItem>()
     private lateinit var adapter: VideoAdapter
 
@@ -48,7 +53,10 @@ class GalleryActivity : AppCompatActivity() {
         binding = ActivityGalleryBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        syncPrefs = CloudSyncPreferences(this)
         binding.btnBack.setOnClickListener { finish() }
+        binding.btnSyncVideosNow.setOnClickListener { triggerSyncNow() }
+        binding.tvVideoSyncStatus.text = syncPrefs.getLastSyncSummary()
 
         adapter = VideoAdapter(
             onPlay = ::playVideo,
@@ -58,15 +66,55 @@ class GalleryActivity : AppCompatActivity() {
         binding.recyclerVideos.layoutManager = LinearLayoutManager(this)
         binding.recyclerVideos.adapter = adapter
 
+        observeSyncProgress()
         loadVideos()
+    }
+
+    private fun triggerSyncNow() {
+        val cfg = syncPrefs.loadConfig()
+        if (!cfg.hasServerConfigured) {
+            Toast.makeText(
+                this,
+                "Configura la IP/URL de tu servidor en el botón Ajustes (engranaje)",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        lifecycleScope.launch {
+            val res = CloudSyncManager.syncVideoLibrary(this@GalleryActivity, forceManual = true)
+            binding.tvVideoSyncStatus.text = res.message
+            Toast.makeText(this@GalleryActivity, res.message, Toast.LENGTH_LONG).show()
+            loadVideos()
+        }
+    }
+
+    private fun observeSyncProgress() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                CloudSyncManager.progress.collect { p ->
+                    if (p.isSyncing) {
+                        binding.progressVideoSync.visibility = View.VISIBLE
+                        binding.progressVideoSync.isIndeterminate = p.totalPending == 0
+                        binding.progressVideoSync.progress = p.filePercent
+                        binding.tvVideoSyncStatus.text = p.statusLine
+                        binding.btnSyncVideosNow.isEnabled = false
+                    } else {
+                        binding.progressVideoSync.visibility = View.GONE
+                        binding.btnSyncVideosNow.isEnabled = true
+                        binding.tvVideoSyncStatus.text = syncPrefs.getLastSyncSummary()
+                    }
+                }
+            }
+        }
     }
 
     private fun loadVideos() {
         lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) { queryRecordedVideos() }
+            val synced = syncPrefs.getSyncedFiles()
             items.clear()
             items.addAll(loaded)
-            adapter.submitList(items.toList())
+            adapter.submitList(items.toList(), synced)
             binding.tvVideoCount.text = "${items.size} videos"
             binding.tvEmptyGallery.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         }
@@ -173,10 +221,12 @@ class GalleryActivity : AppCompatActivity() {
     ) : RecyclerView.Adapter<VideoAdapter.Holder>() {
 
         private var data: List<RecordedVideoItem> = emptyList()
+        private var syncedNames: Set<String> = emptySet()
         private val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
 
-        fun submitList(newList: List<RecordedVideoItem>) {
+        fun submitList(newList: List<RecordedVideoItem>, synced: Set<String>) {
             data = newList
+            syncedNames = synced
             notifyDataSetChanged()
         }
 
@@ -194,6 +244,7 @@ class GalleryActivity : AppCompatActivity() {
         inner class Holder(private val b: ItemVideoBinding) : RecyclerView.ViewHolder(b.root) {
             fun bind(item: RecordedVideoItem) {
                 b.tvName.text = item.name
+                b.ivVideoSynced.visibility = if (syncedNames.contains(item.name)) View.VISIBLE else View.GONE
                 val durText = RecordingService.formatDuration(item.durationMs / 1000L)
                 val sizeMb = item.sizeBytes / (1024.0 * 1024.0)
                 val dateText = dateFormat.format(Date(item.dateAddedSec * 1000L))

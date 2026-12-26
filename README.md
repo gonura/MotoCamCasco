@@ -20,8 +20,9 @@ Aplicación Android de grabación de video para motocicleta con captura de audio
   - Configuración completa: resolución (720p / 1080p / 4K), FPS (30 / 60), bitrate (4–24 Mbps), códec (H.264 / H.265), orientación y estabilización EIS/OIS.
 - **Grabación en segundo plano y con pantalla apagada**:
   - Servicio en primer plano (`camera|microphone`) + `PARTIAL_WAKE_LOCK` + notificación persistente con cronómetro y botón directo para detener.
-- **Galería integrada**:
+- **Galería integrada y respaldo automático (Wi-Fi / Tailscale)**:
   - Acceso rápido a los videos guardados en `Movies/MotoCamCasco` para reproducir, compartir o eliminar.
+  - Sincronización automática por Wi-Fi en segundo plano y botón manual **Sincronizar** hacia tu PC Windows o servidor Linux usando `sync-server/motosync_server.py`.
 
 ## Compilación
 
