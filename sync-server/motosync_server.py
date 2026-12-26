@@ -3,6 +3,7 @@
 MotoSync Server - Servidor ligero de respaldo local para Grabadora Casco y MotoCam Casco.
 Sin dependencias externas (solo biblioteca estandar de Python 3).
 Compatible con Windows, Linux (Ubuntu/Mint/Debian) y macOS sobre Wi-Fi local o Tailscale.
+Incluye reanudacion automatica de subidas interrumpidas (X-Resume-Offset).
 """
 
 import argparse
@@ -20,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CHUNK_SIZE = 65536
+CLIENT_SOCKET_TIMEOUT = 45
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._\- ()]+")
 
 
@@ -49,6 +51,7 @@ def format_size(size_bytes: int) -> str:
 class MotoSyncServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 32
 
     def __init__(self, server_address, storage_dir: Path, api_key: str):
         self.storage_dir = storage_dir
@@ -60,6 +63,13 @@ class MotoSyncServer(ThreadingHTTPServer):
 
 class MotoSyncHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(CLIENT_SOCKET_TIMEOUT)
+        except Exception:
+            pass
 
     def log_message(self, fmt, *args):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -104,7 +114,8 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "service": "MotoSync",
-                    "version": "1.0",
+                    "version": "1.1",
+                    "resume": True,
                     "host": socket.gethostname(),
                     "free_bytes": usage.free,
                     "storage_dir": str(self.server.storage_dir),
@@ -118,13 +129,24 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
             media_type = query.get("type", ["audio"])[0].lower()
             folder = media_subdir(self.server.storage_dir, media_type)
             files = {}
+            partials = {}
             for entry in folder.iterdir():
-                if entry.is_file() and not entry.name.endswith(".part"):
-                    try:
-                        files[entry.name] = entry.stat().st_size
-                    except OSError:
-                        pass
-            self._send_json(HTTPStatus.OK, {"ok": True, "type": media_type, "files": files})
+                if not entry.is_file():
+                    continue
+                try:
+                    sz = entry.stat().st_size
+                except OSError:
+                    continue
+                if entry.name.endswith(".part"):
+                    if entry.name.startswith(".") and sz > 0:
+                        orig_name = entry.name[1:-5]
+                        partials[orig_name] = sz
+                else:
+                    files[entry.name] = sz
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "type": media_type, "files": files, "partials": partials},
+            )
             return
 
         if path.startswith("/download/"):
@@ -157,6 +179,8 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
         raw_name = urllib.parse.unquote(self.headers.get("X-File-Name", ""))
         media_type = self.headers.get("X-Media-Type", "audio").strip().lower()
         content_len_hdr = self.headers.get("Content-Length")
+        resume_hdr = self.headers.get("X-Resume-Offset", "0").strip()
+        total_hdr = self.headers.get("X-Total-Size", "").strip()
 
         if not raw_name:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Falta X-File-Name"})
@@ -166,9 +190,19 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.LENGTH_REQUIRED, {"ok": False, "error": "Falta Content-Length"})
             return
 
-        expected_len = int(content_len_hdr)
-        if expected_len <= 0:
+        expected_chunk_len = int(content_len_hdr)
+        resume_offset = int(resume_hdr) if resume_hdr.isdigit() else 0
+        expected_total_len = int(total_hdr) if total_hdr.isdigit() else (resume_offset + expected_chunk_len)
+
+        if expected_chunk_len <= 0 or expected_total_len <= 0:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Archivo vacio"})
+            return
+
+        if resume_offset + expected_chunk_len != expected_total_len:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Desajuste entre X-Resume-Offset, Content-Length y X-Total-Size"},
+            )
             return
 
         safe_name = sanitize_filename(raw_name)
@@ -176,10 +210,22 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
         final_path = folder / safe_name
         part_path = folder / f".{safe_name}.part"
 
+        if resume_offset > 0:
+            if not part_path.exists() or part_path.stat().st_size < resume_offset:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": "Offset de reanudacion no disponible en servidor"},
+                )
+                return
+
         received = 0
         try:
-            with open(part_path, "wb") as out:
-                remaining = expected_len
+            mode = "r+b" if resume_offset > 0 else "wb"
+            with open(part_path, mode) as out:
+                if resume_offset > 0:
+                    out.seek(resume_offset)
+                    out.truncate(resume_offset)
+                remaining = expected_chunk_len
                 while remaining > 0:
                     chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
                     if not chunk:
@@ -187,14 +233,24 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
                     out.write(chunk)
                     received += len(chunk)
                     remaining -= len(chunk)
+                out.flush()
 
-            if received != expected_len:
-                if part_path.exists():
+            total_on_disk = resume_offset + received
+            if received != expected_chunk_len or total_on_disk != expected_total_len:
+                # Conserva el .part si ya se recibio parte significativa para reanudar luego
+                if part_path.exists() and total_on_disk == 0:
                     part_path.unlink(missing_ok=True)
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": f"Transferencia incompleta ({received}/{expected_len})"},
-                )
+                try:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": f"Transferencia incompleta ({total_on_disk}/{expected_total_len})",
+                            "bytes_saved": total_on_disk,
+                        },
+                    )
+                except Exception:
+                    pass
                 return
 
             os.replace(part_path, final_path)
@@ -204,13 +260,18 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "file": safe_name,
                     "type": media_type,
-                    "bytes": received,
+                    "bytes": total_on_disk,
+                    "resumed_from": resume_offset,
                 },
             )
+        except (TimeoutError, socket.timeout, ConnectionResetError, BrokenPipeError) as exc:
+            # Deja el .part en disco para que el celular reanude desde donde quedo
+            self.log_message("Conexion interrumpida en %s (%s): %s", safe_name, format_size(resume_offset + received), exc)
         except Exception as exc:
-            if part_path.exists():
-                part_path.unlink(missing_ok=True)
-            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            try:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            except Exception:
+                pass
 
     def _stream_file(self, fpath: Path):
         size = fpath.stat().st_size
@@ -311,7 +372,7 @@ def main():
             sys.stderr = log_fh
 
     server = MotoSyncServer((args.host, args.port), storage, args.key)
-    print(f"MotoSync activo en http://{args.host}:{args.port}")
+    print(f"MotoSync v1.1 activo en http://{args.host}:{args.port}")
     print(f"Carpeta de respaldos: {storage}")
     if args.key:
         print("Autenticacion por X-Api-Key habilitada.")

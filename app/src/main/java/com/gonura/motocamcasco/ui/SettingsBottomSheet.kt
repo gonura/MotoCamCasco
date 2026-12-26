@@ -102,21 +102,7 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
             }
             binding.tvVideoSyncSheetStatus.text = "Probando conexión..."
             viewLifecycleOwner.lifecycleScope.launch {
-                val p1 = if (saved.primaryUrl.isNotBlank()) CloudSyncManager.pingServer(saved.primaryUrl, saved.apiKey, 2000) else null
-                val msg = when {
-                    p1?.ok == true -> "Red de casa OK · ${p1.hostName} (${p1.latencyMs} ms · ${p1.freeSpaceText})"
-                    saved.fallbackUrl.isNotBlank() -> {
-                        val p2 = CloudSyncManager.pingServer(saved.fallbackUrl, saved.apiKey, 3000)
-                        if (p2.ok) {
-                            "Tailscale OK · ${p2.hostName} (${p2.latencyMs} ms · ${p2.freeSpaceText})"
-                        } else if (!CloudSyncManager.isVpnActive(ctx)) {
-                            "No estás en la red de tu casa. Activa Tailscale para conectar con tu PC."
-                        } else {
-                            "Sin conexión: ${p2.error}"
-                        }
-                    }
-                    else -> "Sin conexión a ${saved.primaryUrl}: ${p1?.error ?: "revisa red"}"
-                }
+                val msg = CloudSyncManager.testConnection(ctx, saved)
                 _binding?.tvVideoSyncSheetStatus?.text = msg
                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             }
@@ -128,11 +114,26 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
                 Toast.makeText(ctx, "Ingresa primero la URL del servidor", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            binding.tvVideoSyncSheetStatus.text = "Sincronizando videos..."
-            viewLifecycleOwner.lifecycleScope.launch {
-                val res = CloudSyncManager.syncVideoLibrary(ctx, forceManual = true)
-                _binding?.tvVideoSyncSheetStatus?.text = res.message
-                Toast.makeText(ctx, res.message, Toast.LENGTH_LONG).show()
+            if (saved.wifiOnly && !CloudSyncManager.isOnWifiOrUnmetered(ctx)) {
+                val msg = "Esperando conexión Wi-Fi para sincronizar"
+                binding.tvVideoSyncSheetStatus.text = msg
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            binding.tvVideoSyncSheetStatus.text = "Sincronizando en segundo plano (ver notificación)..."
+            AutoSyncWorker.enqueueImmediate(ctx, forceManual = true)
+            Toast.makeText(ctx, "Sincronización iniciada en segundo plano", Toast.LENGTH_SHORT).show()
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            CloudSyncManager.progress.collect { p ->
+                val b = _binding ?: return@collect
+                if (p.isSyncing) {
+                    b.tvVideoSyncSheetStatus.text = p.statusLine
+                    b.btnVideoSyncNowSheet.isEnabled = false
+                } else {
+                    b.btnVideoSyncNowSheet.isEnabled = true
+                }
             }
         }
     }

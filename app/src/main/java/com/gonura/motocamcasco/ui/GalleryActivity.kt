@@ -23,6 +23,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.gonura.motocamcasco.databinding.ActivityGalleryBinding
 import com.gonura.motocamcasco.databinding.ItemVideoBinding
 import com.gonura.motocamcasco.service.RecordingService
+import com.gonura.motocamcasco.sync.AutoSyncWorker
 import com.gonura.motocamcasco.sync.CloudSyncManager
 import com.gonura.motocamcasco.sync.CloudSyncPreferences
 import kotlinx.coroutines.Dispatchers
@@ -80,12 +81,15 @@ class GalleryActivity : AppCompatActivity() {
             ).show()
             return
         }
-        lifecycleScope.launch {
-            val res = CloudSyncManager.syncVideoLibrary(this@GalleryActivity, forceManual = true)
-            binding.tvVideoSyncStatus.text = res.message
-            Toast.makeText(this@GalleryActivity, res.message, Toast.LENGTH_LONG).show()
-            loadVideos()
+        if (cfg.wifiOnly && !CloudSyncManager.isOnWifiOrUnmetered(this)) {
+            val msg = "Esperando conexión Wi-Fi para sincronizar"
+            binding.tvVideoSyncStatus.text = msg
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
         }
+        binding.tvVideoSyncStatus.text = "Sincronizando en segundo plano..."
+        AutoSyncWorker.enqueueImmediate(this, forceManual = true)
+        Toast.makeText(this, "Sincronización iniciada en segundo plano", Toast.LENGTH_SHORT).show()
     }
 
     private fun observeSyncProgress() {
@@ -102,6 +106,7 @@ class GalleryActivity : AppCompatActivity() {
                         binding.progressVideoSync.visibility = View.GONE
                         binding.btnSyncVideosNow.isEnabled = true
                         binding.tvVideoSyncStatus.text = syncPrefs.getLastSyncSummary()
+                        loadVideos()
                     }
                 }
             }

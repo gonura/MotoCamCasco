@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.gonura.motocamcasco.R
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.FileInputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -62,14 +66,20 @@ private data class LocalVideoEntry(
     val sizeBytes: Long
 )
 
+private data class RemoteInventory(
+    val files: Map<String, Long>,
+    val partials: Map<String, Long>
+)
+
 object CloudSyncManager {
 
+    private const val TAG = "MotoCamSync"
     private val syncingLock = AtomicBoolean(false)
 
     private val _progress = MutableStateFlow(SyncProgressState())
     val progress: StateFlow<SyncProgressState> = _progress.asStateFlow()
 
-    suspend fun pingServer(rawUrl: String, apiKey: String, timeoutMs: Int = 2500): PingResult = withContext(Dispatchers.IO) {
+    suspend fun pingServer(rawUrl: String, apiKey: String, timeoutMs: Int = 3500): PingResult = withContext(Dispatchers.IO) {
         val baseUrl = CloudSyncConfig.normalizeUrl(rawUrl)
         if (baseUrl.isEmpty()) {
             return@withContext PingResult(ok = false, serverUrl = "", error = "URL vacía")
@@ -81,6 +91,8 @@ object CloudSyncManager {
                 requestMethod = "GET"
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
+                useCaches = false
+                setRequestProperty("Connection", "close")
                 if (apiKey.isNotBlank()) setRequestProperty("X-Api-Key", apiKey)
             }
             val code = conn.responseCode
@@ -103,15 +115,69 @@ object CloudSyncManager {
                 latencyMs = latency
             )
         } catch (e: Exception) {
-            PingResult(false, baseUrl, error = e.message ?: "Sin conexión")
+            Log.w(TAG, "pingServer($baseUrl) falló: ${e.javaClass.simpleName}: ${e.message}")
+            PingResult(false, baseUrl, error = e.message ?: e.javaClass.simpleName)
         } finally {
             conn?.disconnect()
         }
     }
 
+    private suspend fun pingWithRetry(rawUrl: String, apiKey: String, timeoutMs: Int, attempts: Int = 2): PingResult {
+        var last = PingResult(false, rawUrl, error = "Sin respuesta")
+        repeat(attempts) { idx ->
+            last = pingServer(rawUrl, apiKey, timeoutMs + idx * 1500)
+            if (last.ok) return last
+        }
+        return last
+    }
+
+    suspend fun testConnection(context: Context, config: CloudSyncConfig): String {
+        val active = _progress.value
+        if (active.isSyncing) {
+            return "Conectado y sincronizando ahora mismo · ${active.statusLine}"
+        }
+        val appCtx = context.applicationContext
+        val primary = config.primaryUrl
+        val fallback = config.fallbackUrl
+        val sameHomeSubnet = isOnSameHomeSubnet(appCtx, primary)
+
+        val p1 = if (primary.isNotBlank()) pingWithRetry(primary, config.apiKey, timeoutMs = 3500, attempts = 2) else null
+        if (p1?.ok == true) {
+            val label = if (primary.contains("100.")) "Tailscale OK" else "Red de casa OK"
+            return "$label · ${p1.hostName} (${p1.latencyMs} ms · ${p1.freeSpaceText})"
+        }
+
+        val vpnOn = isVpnActive(appCtx)
+        if (fallback.isNotBlank()) {
+            val isFallbackTs = fallback.contains("100.")
+            if (!isFallbackTs || vpnOn) {
+                val p2 = pingWithRetry(fallback, config.apiKey, timeoutMs = 4000, attempts = 1)
+                if (p2.ok) {
+                    val label = if (isFallbackTs) "Tailscale OK" else "Respaldo OK"
+                    return "$label · ${p2.hostName} (${p2.latencyMs} ms · ${p2.freeSpaceText})"
+                }
+                if (vpnOn && !sameHomeSubnet) {
+                    return "Tailscale activo pero tu PC no responde (${p2.error}). Verifica MotoSync en Windows."
+                }
+            }
+        }
+
+        if (sameHomeSubnet) {
+            return "Estás en el Wi-Fi de tu casa, pero no responde $primary (${p1?.error ?: "tiempo agotado"}). Verifica que MotoSync esté abierto en tu PC."
+        }
+
+        val hasTsUrl = fallback.contains("100.") || primary.contains("100.")
+        return if (!vpnOn && hasTsUrl) {
+            "No estás en la red de tu casa. Activa Tailscale para conectar con tu PC."
+        } else {
+            "Sin conexión a ${primary.ifBlank { fallback }}: ${p1?.error ?: "revisa red"}"
+        }
+    }
+
     suspend fun syncVideoLibrary(
         context: Context,
-        forceManual: Boolean
+        forceManual: Boolean,
+        onProgressNotify: ((SyncProgressState) -> Unit)? = null
     ): SyncBatchResult = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val syncPrefs = CloudSyncPreferences(appCtx)
@@ -139,8 +205,13 @@ object CloudSyncManager {
             return@withContext SyncBatchResult(ok = false, message = "Sincronización ya en curso")
         }
 
+        fun publish(state: SyncProgressState) {
+            _progress.value = state
+            onProgressNotify?.invoke(state)
+        }
+
         try {
-            _progress.value = SyncProgressState(isSyncing = true, statusLine = "Detectando red de casa o Tailscale...")
+            publish(SyncProgressState(isSyncing = true, statusLine = "Detectando red de casa o Tailscale..."))
 
             val localItems = queryLocalVideos(appCtx)
             val alreadySynced = syncPrefs.getSyncedFiles()
@@ -149,12 +220,13 @@ object CloudSyncManager {
             val resolved = resolveReachableServer(appCtx, config)
             if (resolved == null) {
                 val vpnOn = isVpnActive(appCtx)
+                val sameHome = isOnSameHomeSubnet(appCtx, config.primaryUrl)
                 val hasTailscaleUrl = config.fallbackUrl.contains("100.") || config.primaryUrl.contains("100.")
-                val needsTs = !vpnOn && hasTailscaleUrl
-                val msg = if (needsTs) {
-                    "No estás en la red de tu casa. Activa Tailscale para sincronizar con tu PC."
-                } else {
-                    "Servidor no alcanzable (verifica tu PC encendido o Tailscale)"
+                val needsTs = !sameHome && !vpnOn && hasTailscaleUrl
+                val msg = when {
+                    sameHome -> "En Wi-Fi de casa, pero MotoSync no responde en tu PC (${config.primaryUrl})"
+                    needsTs -> "No estás en la red de tu casa. Activa Tailscale para sincronizar con tu PC."
+                    else -> "Servidor no alcanzable (verifica tu PC encendido o Tailscale)"
                 }
                 syncPrefs.saveLastSyncSummary(msg)
                 if (needsTs && (forceManual || unsyncedEstimate > 0)) {
@@ -164,13 +236,13 @@ object CloudSyncManager {
             }
 
             val (activePing, viaLabel) = resolved
-            val remoteFiles = fetchRemoteFileMap(activePing.serverUrl, config.apiKey)
+            val inventory = fetchRemoteInventory(activePing.serverUrl, config.apiKey)
 
             val pending = mutableListOf<LocalVideoEntry>()
             var skipped = 0
 
             for (item in localItems) {
-                val remoteSize = remoteFiles[item.name]
+                val remoteSize = inventory.files[item.name]
                 if (remoteSize != null && remoteSize > 0L && (item.sizeBytes <= 0L || remoteSize == item.sizeBytes)) {
                     syncPrefs.markFileSynced(item.name)
                     skipped++
@@ -196,13 +268,19 @@ object CloudSyncManager {
             var failed = 0
 
             pending.forEachIndexed { idx, item ->
-                _progress.value = SyncProgressState(
-                    isSyncing = true,
-                    currentFile = item.name,
-                    currentIndex = idx + 1,
-                    totalPending = pending.size,
-                    filePercent = 0,
-                    statusLine = "Subiendo ${idx + 1}/${pending.size}: ${item.name}"
+                val partialOffset = inventory.partials[item.name]?.takeIf { it in 1L until item.sizeBytes } ?: 0L
+                val initPct = if (item.sizeBytes > 0L) ((partialOffset * 100L) / item.sizeBytes).toInt().coerceIn(0, 99) else 0
+                val resumeTag = if (partialOffset > 0L) " (reanudando $initPct%)" else ""
+
+                publish(
+                    SyncProgressState(
+                        isSyncing = true,
+                        currentFile = item.name,
+                        currentIndex = idx + 1,
+                        totalPending = pending.size,
+                        filePercent = initPct,
+                        statusLine = "Subiendo ${idx + 1}/${pending.size}$resumeTag: ${item.name}"
+                    )
                 )
 
                 val ok = uploadStream(
@@ -211,15 +289,18 @@ object CloudSyncManager {
                     apiKey = config.apiKey,
                     uri = item.uri,
                     fileName = item.name,
-                    declaredSize = item.sizeBytes
+                    declaredSize = item.sizeBytes,
+                    initialResumeOffset = partialOffset
                 ) { pct ->
-                    _progress.value = SyncProgressState(
-                        isSyncing = true,
-                        currentFile = item.name,
-                        currentIndex = idx + 1,
-                        totalPending = pending.size,
-                        filePercent = pct,
-                        statusLine = "Subiendo ${idx + 1}/${pending.size} ($pct%): ${item.name}"
+                    publish(
+                        SyncProgressState(
+                            isSyncing = true,
+                            currentFile = item.name,
+                            currentIndex = idx + 1,
+                            totalPending = pending.size,
+                            filePercent = pct,
+                            statusLine = "Subiendo ${idx + 1}/${pending.size} ($pct%): ${item.name}"
+                        )
                     )
                 }
 
@@ -238,7 +319,7 @@ object CloudSyncManager {
             val summary = if (failed == 0) {
                 "Subidos $uploaded video(s) a ${activePing.hostName} ($viaLabel · $stamp)"
             } else {
-                "Subidos $uploaded, fallaron $failed ($stamp)"
+                "Subidos $uploaded, pendientes $failed ($stamp)"
             }
             syncPrefs.saveLastSyncSummary(summary)
             SyncBatchResult(
@@ -303,17 +384,73 @@ object CloudSyncManager {
     ): Pair<PingResult, String>? {
         if (config.primaryUrl.isNotBlank()) {
             val isPrimaryTailscale = config.primaryUrl.contains("100.")
-            val p1 = pingServer(config.primaryUrl, config.apiKey, timeoutMs = if (isPrimaryTailscale) 3000 else 1600)
+            val p1 = pingWithRetry(config.primaryUrl, config.apiKey, timeoutMs = if (isPrimaryTailscale) 3500 else 3000, attempts = 2)
             if (p1.ok) return p1 to (if (isPrimaryTailscale) "Tailscale" else "Red de casa")
         }
         if (config.fallbackUrl.isNotBlank()) {
             val isFallbackTailscale = config.fallbackUrl.contains("100.")
             if (!isFallbackTailscale || isVpnActive(context)) {
-                val p2 = pingServer(config.fallbackUrl, config.apiKey, timeoutMs = 3000)
+                val p2 = pingWithRetry(config.fallbackUrl, config.apiKey, timeoutMs = 4000, attempts = 1)
                 if (p2.ok) return p2 to (if (isFallbackTailscale) "Tailscale" else "Respaldo")
             }
         }
         return null
+    }
+
+    fun isOnSameHomeSubnet(context: Context, rawPrimaryUrl: String): Boolean {
+        val normalized = CloudSyncConfig.normalizeUrl(rawPrimaryUrl)
+        if (normalized.isEmpty()) return false
+        val host = try {
+            URL(normalized).host
+        } catch (_: Exception) {
+            return false
+        }
+        if (host.startsWith("100.")) return false
+        val targetBytes = parseIpv4(host) ?: return false
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks.ifEmpty { listOfNotNull(cm.activeNetwork).toTypedArray() }
+            networks.any { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@any false
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@any false
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                ) return@any false
+                val lp = cm.getLinkProperties(net) ?: return@any false
+                lp.linkAddresses.any { la ->
+                    val addr = la.address as? Inet4Address ?: return@any false
+                    val prefix = la.prefixLength.coerceIn(8, 32)
+                    sameSubnet(addr.address, targetBytes, prefix)
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseIpv4(host: String): ByteArray? {
+        val parts = host.split(".")
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0 until 4) {
+            val v = parts[i].toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
+    private fun sameSubnet(a: ByteArray, b: ByteArray, prefixLen: Int): Boolean {
+        if (a.size != 4 || b.size != 4) return false
+        val mask = if (prefixLen == 0) 0 else (-1 shl (32 - prefixLen))
+        val ai = ((a[0].toInt() and 0xFF) shl 24) or ((a[1].toInt() and 0xFF) shl 16) or
+            ((a[2].toInt() and 0xFF) shl 8) or (a[3].toInt() and 0xFF)
+        val bi = ((b[0].toInt() and 0xFF) shl 24) or ((b[1].toInt() and 0xFF) shl 16) or
+            ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
+        return (ai and mask) == (bi and mask)
     }
 
     fun isVpnActive(context: Context): Boolean {
@@ -378,27 +515,39 @@ object CloudSyncManager {
         }
     }
 
-    private fun fetchRemoteFileMap(baseUrl: String, apiKey: String): Map<String, Long> {
+    private fun fetchRemoteInventory(baseUrl: String, apiKey: String): RemoteInventory {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL("$baseUrl/api/files?type=video").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 5000
                 readTimeout = 8000
+                useCaches = false
+                setRequestProperty("Connection", "close")
                 if (apiKey.isNotBlank()) setRequestProperty("X-Api-Key", apiKey)
             }
-            if (conn.responseCode !in 200..299) return emptyMap()
+            if (conn.responseCode !in 200..299) return RemoteInventory(emptyMap(), emptyMap())
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val filesObj = JSONObject(body).optJSONObject("files") ?: return emptyMap()
-            val result = HashMap<String, Long>()
-            val keys = filesObj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                result[k] = filesObj.optLong(k, 0L)
+            val root = JSONObject(body)
+            val filesMap = HashMap<String, Long>()
+            root.optJSONObject("files")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    filesMap[k] = obj.optLong(k, 0L)
+                }
             }
-            result
+            val partialsMap = HashMap<String, Long>()
+            root.optJSONObject("partials")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    partialsMap[k] = obj.optLong(k, 0L)
+                }
+            }
+            RemoteInventory(filesMap, partialsMap)
         } catch (_: Exception) {
-            emptyMap()
+            RemoteInventory(emptyMap(), emptyMap())
         } finally {
             conn?.disconnect()
         }
@@ -411,10 +560,34 @@ object CloudSyncManager {
         uri: Uri,
         fileName: String,
         declaredSize: Long,
+        initialResumeOffset: Long,
         onPercent: (Int) -> Unit
     ): Boolean {
         val exactSize = resolveExactSize(context, uri, declaredSize)
         if (exactSize <= 0L) return false
+
+        val resumeOffset = if (initialResumeOffset in 1L until exactSize) initialResumeOffset else 0L
+        val ok = uploadAttempt(context, baseUrl, apiKey, uri, fileName, exactSize, resumeOffset, onPercent)
+        if (ok) return true
+        // Si falló con resume (ej. servidor reiniciado o 409 Conflict), reintenta desde 0
+        if (resumeOffset > 0L) {
+            return uploadAttempt(context, baseUrl, apiKey, uri, fileName, exactSize, 0L, onPercent)
+        }
+        return false
+    }
+
+    private fun uploadAttempt(
+        context: Context,
+        baseUrl: String,
+        apiKey: String,
+        uri: Uri,
+        fileName: String,
+        exactSize: Long,
+        resumeOffset: Long,
+        onPercent: (Int) -> Unit
+    ): Boolean {
+        val bytesToSend = exactSize - resumeOffset
+        if (bytesToSend <= 0L) return false
 
         var conn: HttpURLConnection? = null
         return try {
@@ -424,41 +597,85 @@ object CloudSyncManager {
                 doOutput = true
                 connectTimeout = 10_000
                 readTimeout = 300_000
-                setFixedLengthStreamingMode(exactSize)
+                useCaches = false
+                setFixedLengthStreamingMode(bytesToSend)
                 setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Connection", "close")
                 setRequestProperty("X-File-Name", encodedName)
                 setRequestProperty("X-Media-Type", "video")
+                setRequestProperty("X-Resume-Offset", resumeOffset.toString())
+                setRequestProperty("X-Total-Size", exactSize.toString())
                 if (apiKey.isNotBlank()) setRequestProperty("X-Api-Key", apiKey)
             }
 
-            context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                BufferedInputStream(rawIn, 65536).use { input ->
-                    conn.outputStream.use { out ->
-                        val buf = ByteArray(65536)
-                        var sent = 0L
-                        var lastPct = -1
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            sent += read
-                            val pct = ((sent * 100L) / exactSize).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onPercent(pct)
-                            }
+            val streamed = streamFromUri(context, uri, resumeOffset) { input ->
+                conn.outputStream.use { out ->
+                    val buf = ByteArray(65536)
+                    var sent = 0L
+                    var lastPct = -1
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        sent += read
+                        val pct = (((resumeOffset + sent) * 100L) / exactSize).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onPercent(pct)
                         }
-                        out.flush()
                     }
+                    out.flush()
                 }
-            } ?: return false
+            }
+            if (!streamed) return false
 
             conn.responseCode in 200..299
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "uploadAttempt($fileName, offset=$resumeOffset) falló: ${e.message}")
             false
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun streamFromUri(
+        context: Context,
+        uri: Uri,
+        skipBytes: Long,
+        consumer: (BufferedInputStream) -> Unit
+    ): Boolean {
+        if (skipBytes > 0L) {
+            try {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { fis ->
+                        fis.channel.position(skipBytes)
+                        BufferedInputStream(fis, 65536).use(consumer)
+                    }
+                } ?: return false
+                return true
+            } catch (_: Exception) {
+                // Fallback a InputStream + skip
+            }
+        }
+        context.contentResolver.openInputStream(uri)?.use { rawIn ->
+            if (skipBytes > 0L) {
+                var remaining = skipBytes
+                val scratch = ByteArray(65536)
+                while (remaining > 0L) {
+                    val skipped = rawIn.skip(remaining)
+                    if (skipped > 0L) {
+                        remaining -= skipped
+                    } else {
+                        val r = rawIn.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+                        if (r <= 0) return false
+                        remaining -= r
+                    }
+                }
+            }
+            BufferedInputStream(rawIn, 65536).use(consumer)
+            return true
+        }
+        return false
     }
 
     private fun resolveExactSize(context: Context, uri: Uri, fallback: Long): Long {
