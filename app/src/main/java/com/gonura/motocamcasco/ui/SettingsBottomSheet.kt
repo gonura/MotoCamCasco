@@ -97,17 +97,25 @@ class SettingsBottomSheet : BottomSheetDialogFragment() {
         binding.btnVideoSyncTest.setOnClickListener {
             val saved = saveSync()
             if (!saved.hasServerConfigured) {
-                Toast.makeText(ctx, "Ingresa la IP o URL de tu servidor", Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, "Ingresa la IP de tu red de casa o Tailscale", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             binding.tvVideoSyncSheetStatus.text = "Probando conexión..."
             viewLifecycleOwner.lifecycleScope.launch {
-                val target = saved.primaryUrl.ifBlank { saved.fallbackUrl }
-                val res = CloudSyncManager.pingServer(target, saved.apiKey)
-                val msg = if (res.ok) {
-                    "Conectado a ${res.hostName} (${res.latencyMs} ms · ${res.freeSpaceText})"
-                } else {
-                    "Sin conexión a $target: ${res.error}"
+                val p1 = if (saved.primaryUrl.isNotBlank()) CloudSyncManager.pingServer(saved.primaryUrl, saved.apiKey, 2000) else null
+                val msg = when {
+                    p1?.ok == true -> "Red de casa OK · ${p1.hostName} (${p1.latencyMs} ms · ${p1.freeSpaceText})"
+                    saved.fallbackUrl.isNotBlank() -> {
+                        val p2 = CloudSyncManager.pingServer(saved.fallbackUrl, saved.apiKey, 3000)
+                        if (p2.ok) {
+                            "Tailscale OK · ${p2.hostName} (${p2.latencyMs} ms · ${p2.freeSpaceText})"
+                        } else if (!CloudSyncManager.isVpnActive(ctx)) {
+                            "No estás en la red de tu casa. Activa Tailscale para conectar con tu PC."
+                        } else {
+                            "Sin conexión: ${p2.error}"
+                        }
+                    }
+                    else -> "Sin conexión a ${saved.primaryUrl}: ${p1?.error ?: "revisa red"}"
                 }
                 _binding?.tvVideoSyncSheetStatus?.text = msg
                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()

@@ -105,6 +105,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         bindClickListeners()
         checkPermissionsOrRequest()
         com.gonura.motocamcasco.sync.AutoSyncWorker.schedulePeriodic(this)
+        triggerAutoSyncIfOnWifi()
+    }
+
+    private fun triggerAutoSyncIfOnWifi() {
+        val syncPrefs = com.gonura.motocamcasco.sync.CloudSyncPreferences(this)
+        val cfg = syncPrefs.loadConfig()
+        if (!cfg.hasServerConfigured || !cfg.autoSyncOnWifi) return
+        if (cfg.wifiOnly && !com.gonura.motocamcasco.sync.CloudSyncManager.isOnWifiOrUnmetered(this)) return
+        lifecycleScope.launch {
+            val res = com.gonura.motocamcasco.sync.CloudSyncManager.syncVideoLibrary(this@MainActivity, forceManual = false)
+            if (res.uploadedCount > 0 || res.needsTailscale) {
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onStart() {

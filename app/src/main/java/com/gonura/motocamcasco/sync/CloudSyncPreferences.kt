@@ -69,6 +69,12 @@ class CloudSyncPreferences(context: Context) {
         prefs.edit().putString(KEY_LAST_SUMMARY, summary).apply()
     }
 
+    fun getLastTailscalePromptMs(): Long = prefs.getLong(KEY_LAST_TS_PROMPT, 0L)
+
+    fun setLastTailscalePromptMs(ts: Long) {
+        prefs.edit().putLong(KEY_LAST_TS_PROMPT, ts).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "motocamcasco_cloud_sync"
         private const val KEY_PRIMARY_URL = "primary_url"
@@ -79,5 +85,6 @@ class CloudSyncPreferences(context: Context) {
         private const val KEY_DELETE_AFTER = "delete_after_sync"
         private const val KEY_SYNCED_FILES = "synced_files"
         private const val KEY_LAST_SUMMARY = "last_summary"
+        private const val KEY_LAST_TS_PROMPT = "last_ts_prompt_ms"
     }
 }

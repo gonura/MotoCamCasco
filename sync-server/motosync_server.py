@@ -63,8 +63,13 @@ class MotoSyncHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         ts = datetime.now().strftime("%H:%M:%S")
-        sys.stdout.write(f"[{ts}] {self.client_address[0]} - {fmt % args}\n")
-        sys.stdout.flush()
+        line = f"[{ts}] {self.client_address[0]} - {fmt % args}\n"
+        if sys.stdout is not None:
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except Exception:
+                pass
 
     def _check_auth(self) -> bool:
         expected = self.server.api_key
@@ -296,6 +301,14 @@ def main():
 
     storage = Path(args.dir).expanduser().resolve()
     storage.mkdir(parents=True, exist_ok=True)
+
+    if sys.stdout is None or sys.stderr is None:
+        log_path = storage / "motosync.log"
+        log_fh = open(log_path, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_fh
+        if sys.stderr is None:
+            sys.stderr = log_fh
 
     server = MotoSyncServer((args.host, args.port), storage, args.key)
     print(f"MotoSync activo en http://{args.host}:{args.port}")

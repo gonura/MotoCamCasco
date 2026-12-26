@@ -457,7 +457,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:hint="Servidor principal (ej. http://100.x.x.x:8765)">
+            android:hint="IP red de casa (Wi-Fi local, ej. http://192.168.x.x:8765)">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etVideoSyncPrimary"
@@ -474,7 +474,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="Servidor de respaldo opcional">
+            android:hint="IP Tailscale (fuera de casa, ej. http://100.x.x.x:8765)">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etVideoSyncFallback"

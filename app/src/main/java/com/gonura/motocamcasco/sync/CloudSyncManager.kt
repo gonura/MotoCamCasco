@@ -1,5 +1,8 @@
 package com.gonura.motocamcasco.sync
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.Context
 import android.net.ConnectivityManager
@@ -8,6 +11,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import com.gonura.motocamcasco.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +52,7 @@ data class SyncBatchResult(
     val skippedCount: Int = 0,
     val failedCount: Int = 0,
     val serverUsed: String = "",
+    val needsTailscale: Boolean = false,
     val message: String
 )
 
@@ -63,7 +69,7 @@ object CloudSyncManager {
     private val _progress = MutableStateFlow(SyncProgressState())
     val progress: StateFlow<SyncProgressState> = _progress.asStateFlow()
 
-    suspend fun pingServer(rawUrl: String, apiKey: String): PingResult = withContext(Dispatchers.IO) {
+    suspend fun pingServer(rawUrl: String, apiKey: String, timeoutMs: Int = 2500): PingResult = withContext(Dispatchers.IO) {
         val baseUrl = CloudSyncConfig.normalizeUrl(rawUrl)
         if (baseUrl.isEmpty()) {
             return@withContext PingResult(ok = false, serverUrl = "", error = "URL vacía")
@@ -73,8 +79,8 @@ object CloudSyncManager {
         try {
             conn = (URL("$baseUrl/api/ping").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3500
-                readTimeout = 3500
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 if (apiKey.isNotBlank()) setRequestProperty("X-Api-Key", apiKey)
             }
             val code = conn.responseCode
@@ -134,17 +140,31 @@ object CloudSyncManager {
         }
 
         try {
-            _progress.value = SyncProgressState(isSyncing = true, statusLine = "Conectando con servidor...")
+            _progress.value = SyncProgressState(isSyncing = true, statusLine = "Detectando red de casa o Tailscale...")
 
-            val activePing = resolveReachableServer(config)
-            if (activePing == null) {
-                val msg = "Servidor no alcanzable (verifica Wi-Fi / Tailscale)"
+            val localItems = queryLocalVideos(appCtx)
+            val alreadySynced = syncPrefs.getSyncedFiles()
+            val unsyncedEstimate = localItems.count { !alreadySynced.contains(it.name) }
+
+            val resolved = resolveReachableServer(appCtx, config)
+            if (resolved == null) {
+                val vpnOn = isVpnActive(appCtx)
+                val hasTailscaleUrl = config.fallbackUrl.contains("100.") || config.primaryUrl.contains("100.")
+                val needsTs = !vpnOn && hasTailscaleUrl
+                val msg = if (needsTs) {
+                    "No estás en la red de tu casa. Activa Tailscale para sincronizar con tu PC."
+                } else {
+                    "Servidor no alcanzable (verifica tu PC encendido o Tailscale)"
+                }
                 syncPrefs.saveLastSyncSummary(msg)
-                return@withContext SyncBatchResult(ok = false, message = msg)
+                if (needsTs && (forceManual || unsyncedEstimate > 0)) {
+                    notifyTailscaleNeeded(appCtx, syncPrefs, unsyncedEstimate.coerceAtLeast(1), force = forceManual)
+                }
+                return@withContext SyncBatchResult(ok = false, needsTailscale = needsTs, message = msg)
             }
 
+            val (activePing, viaLabel) = resolved
             val remoteFiles = fetchRemoteFileMap(activePing.serverUrl, config.apiKey)
-            val localItems = queryLocalVideos(appCtx)
 
             val pending = mutableListOf<LocalVideoEntry>()
             var skipped = 0
@@ -161,7 +181,7 @@ object CloudSyncManager {
 
             if (pending.isEmpty()) {
                 val stamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val msg = "Todo respaldado en ${activePing.hostName} ($stamp)"
+                val msg = "Todo respaldado en ${activePing.hostName} ($viaLabel · $stamp)"
                 syncPrefs.saveLastSyncSummary(msg)
                 return@withContext SyncBatchResult(
                     ok = true,
@@ -216,7 +236,7 @@ object CloudSyncManager {
 
             val stamp = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             val summary = if (failed == 0) {
-                "Subidos $uploaded video(s) a ${activePing.hostName} ($stamp)"
+                "Subidos $uploaded video(s) a ${activePing.hostName} ($viaLabel · $stamp)"
             } else {
                 "Subidos $uploaded, fallaron $failed ($stamp)"
             }
@@ -277,16 +297,85 @@ object CloudSyncManager {
         return list
     }
 
-    private suspend fun resolveReachableServer(config: CloudSyncConfig): PingResult? {
+    private suspend fun resolveReachableServer(
+        context: Context,
+        config: CloudSyncConfig
+    ): Pair<PingResult, String>? {
         if (config.primaryUrl.isNotBlank()) {
-            val p1 = pingServer(config.primaryUrl, config.apiKey)
-            if (p1.ok) return p1
+            val isPrimaryTailscale = config.primaryUrl.contains("100.")
+            val p1 = pingServer(config.primaryUrl, config.apiKey, timeoutMs = if (isPrimaryTailscale) 3000 else 1600)
+            if (p1.ok) return p1 to (if (isPrimaryTailscale) "Tailscale" else "Red de casa")
         }
         if (config.fallbackUrl.isNotBlank()) {
-            val p2 = pingServer(config.fallbackUrl, config.apiKey)
-            if (p2.ok) return p2
+            val isFallbackTailscale = config.fallbackUrl.contains("100.")
+            if (!isFallbackTailscale || isVpnActive(context)) {
+                val p2 = pingServer(config.fallbackUrl, config.apiKey, timeoutMs = 3000)
+                if (p2.ok) return p2 to (if (isFallbackTailscale) "Tailscale" else "Respaldo")
+            }
         }
         return null
+    }
+
+    fun isVpnActive(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        } catch (_: Exception) {
+            val active = cm.activeNetwork ?: return false
+            cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+    }
+
+    private fun notifyTailscaleNeeded(
+        context: Context,
+        prefs: CloudSyncPreferences,
+        pendingCount: Int,
+        force: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.getLastTailscalePromptMs() < 30 * 60 * 1000L) return
+        prefs.setLastTailscalePromptMs(now)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = "motocamcasco_sync_alerts"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    "Avisos de respaldo Wi-Fi / Tailscale",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
+
+        val launchTailscale = context.packageManager.getLaunchIntentForPackage("com.tailscale.ipn")
+            ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val pendingIntent = launchTailscale?.let { intent ->
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            PendingIntent.getActivity(
+                context,
+                702,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        val notif = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_cloud_upload)
+            .setContentTitle("Activa Tailscale para respaldar ($pendingCount)")
+            .setContentText("No estás en la red de tu casa. Toca para abrir Tailscale y subir tus videos a tu PC.")
+            .setAutoCancel(true)
+            .apply { if (pendingIntent != null) setContentIntent(pendingIntent) }
+            .build()
+
+        try {
+            nm.notify(7020, notif)
+        } catch (_: SecurityException) {
+        }
     }
 
     private fun fetchRemoteFileMap(baseUrl: String, apiKey: String): Map<String, Long> {
